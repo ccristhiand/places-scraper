@@ -1,6 +1,7 @@
 // Suscripciones SaaS (registro manual): catálogo (productos, planes, integraciones),
 // suscripciones por cliente y pagos por periodo. Nada se genera ni cambia solo.
-// Estados (manuales): activa · suspendida · cancelada
+// Estados (manuales): prueba · activa · suspendida · cancelada
+// En prueba no se esperan pagos; al activarla, fecha_inicio pasa a ser el inicio del cobro.
 const express = require('express');
 const router  = express.Router();
 const db      = require('../db');
@@ -14,7 +15,7 @@ const S = require('../lib/suscripciones');
 const { r2, fechaLima, MESES, CICLOS } = S;
 const MONEDAS = ['PEN', 'USD'];
 const METODOS = ['transferencia', 'yape', 'plin', 'efectivo', 'tarjeta', 'otro'];
-const ESTADOS = { activa: 'Activa', suspendida: 'Suspendida', cancelada: 'Cancelada' };
+const ESTADOS = { prueba: 'En prueba', activa: 'Activa', suspendida: 'Suspendida', cancelada: 'Cancelada' };
 const fechaOk = x => (x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : null);
 const dec = (x, { nulo = false } = {}) => {
   if ((x === '' || x === null || x === undefined) && nulo) return null;
@@ -143,6 +144,7 @@ router.delete('/integraciones/:id', gestionar, ah(async (req, res) => {
 const SELECT = `SELECT s.id, s.codigo, s.negocio_id, s.plan_id, s.proyecto_id, s.ciclo, s.moneda, s.precio_especial, s.descuento_pct, s.incluye_igv,
     s.estado, s.responsable_id, s.creado_por, s.notas, s.motivo_cancelacion, s.created_at,
     DATE_FORMAT(s.fecha_inicio, '%Y-%m-%d') AS fecha_inicio, DATE_FORMAT(s.cancelada_at, '%Y-%m-%d') AS cancelada_at,
+    DATE_FORMAT(s.prueba_inicio, '%Y-%m-%d') AS prueba_inicio, DATE_FORMAT(s.prueba_hasta, '%Y-%m-%d') AS prueba_hasta, DATE_FORMAT(s.activada_at, '%Y-%m-%d') AS activada_at,
     p.nombre AS plan_nombre, p.precio_mensual, p.precio_trimestral, p.precio_anual, pr.id AS producto_id, pr.nombre AS producto_nombre,
     n.nombre AS cliente, n.contacto_nombre, n.whatsapp, n.asignado_a, u.nombre AS responsable_nombre, py.codigo AS proyecto_codigo,
     (SELECT DATE_FORMAT(MAX(x.periodo_fin), '%Y-%m-%d') FROM suscripcion_pagos x WHERE x.suscripcion_id = s.id) AS pagado_hasta,
@@ -215,17 +217,21 @@ router.get('/', requirePerm('suscripciones.ver'), ah(async (req, res) => {
   if (req.query.producto_id) { w.push('pr.id = ?'); v.push(parseInt(req.query.producto_id, 10)); }
   if (req.query.q) { const q = `%${req.query.q}%`; w.push('(s.codigo LIKE ? OR n.nombre LIKE ? OR p.nombre LIKE ?)'); v.push(q, q, q); }
   const [rows] = await db.query(`${SELECT} WHERE ${w.join(' AND ')}
-    ORDER BY FIELD(s.estado,'activa','suspendida','cancelada'), n.nombre LIMIT 1000`, v);
+    ORDER BY FIELD(s.estado,'activa','prueba','suspendida','cancelada'), n.nombre LIMIT 1000`, v);
   const ids = rows.map(r => r.id);
   const [ints, pagos] = await Promise.all([integracionesDe(ids), pagosDe(ids)]);
   rows.forEach(s => { enriquecer(s, ints[s.id], pagos[s.id], req); delete s.periodos; });
 
   const resumen = {
     activas: rows.filter(s => s.estado === 'activa').length,
+    en_prueba: rows.filter(s => s.estado === 'prueba').length,
+    pruebas_por_vencer: rows.filter(s => s.estado === 'prueba' && s.prueba_hasta && s.prueba_hasta <= fechaLima(3)).length,
     con_periodos_sin_pago: rows.filter(s => s.estado === 'activa' && s.periodos_sin_pago).length,
   };
   if (montos(req)) {
-    resumen.mrr = rows.filter(s => s.estado === 'activa').reduce((a, s) => { a[s.moneda] = r2((a[s.moneda] || 0) + s.mensual); return a; }, {});
+    const mensualPor = estado => rows.filter(s => s.estado === estado).reduce((a, s) => { a[s.moneda] = r2((a[s.moneda] || 0) + s.mensual); return a; }, {});
+    resumen.mrr = mensualPor('activa');
+    resumen.mrr_prueba = mensualPor('prueba'); // lo que se cobraría si las pruebas pasan a pagar
     const [mes] = await db.query(`SELECT s.moneda, SUM(x.monto) AS total FROM suscripcion_pagos x JOIN suscripciones s ON s.id = x.suscripcion_id
       JOIN negocios n ON n.id = s.negocio_id WHERE x.fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
       ${req.user.can('contactos.ver_todos') ? '' : 'AND (n.asignado_a = ? OR s.responsable_id = ?)'} GROUP BY s.moneda`,
@@ -322,6 +328,13 @@ router.post('/', gestionar, ah(async (req, res) => {
   if (!Number(plan.activo) || !Number(plan.producto_activo)) throw new HttpError(422, 'Ese plan está desactivado.');
   const d = leer(req.body, req);
   Object.assign(d, { negocio_id: negocioId, plan_id: plan.id, moneda: plan.moneda, creado_por: req.user.id, responsable_id: d.responsable_id || req.user.id, estado: 'activa' });
+  const enPrueba = req.body.prueba === true || req.body.prueba === '1' || req.body.prueba === 1;
+  if (enPrueba) {
+    const hasta = fechaOk(req.body.prueba_hasta);
+    if (!hasta) throw new HttpError(422, 'Indica hasta cuándo dura la prueba.');
+    if (hasta < d.fecha_inicio) throw new HttpError(422, 'La prueba no puede terminar antes de empezar.');
+    Object.assign(d, { estado: 'prueba', prueba_inicio: d.fecha_inicio, prueba_hasta: hasta });
+  }
 
   let id;
   for (let intento = 0; intento < 3 && !id; intento++) {
@@ -329,7 +342,7 @@ router.post('/', gestionar, ah(async (req, res) => {
     catch (e) { if (e.code !== 'ER_DUP_ENTRY' || intento === 2) throw e; }
   }
   for (const it of Array.isArray(req.body.integraciones) ? req.body.integraciones : []) await agregarIntegracion(id, { ...it, fecha_alta: d.fecha_inicio }, req);
-  await S.registrarHistorial({ id, codigo: d.codigo, negocio_id: negocioId }, `Suscripción registrada: plan ${plan.nombre}, ciclo ${CICLOS[d.ciclo].toLowerCase()}, desde ${d.fecha_inicio}`, req.user);
+  await S.registrarHistorial({ id, codigo: d.codigo, negocio_id: negocioId }, `Suscripción registrada: plan ${plan.nombre}, ciclo ${CICLOS[d.ciclo].toLowerCase()}, ${enPrueba ? `en prueba del ${d.fecha_inicio} al ${d.prueba_hasta}` : `desde ${d.fecha_inicio}`}`, req.user);
   await audit(req, 'suscripcion_creada', { entidad: 'suscripcion', entidadId: id, detalle: { codigo: d.codigo, cliente: negocioId, plan: plan.id } });
   res.status(201).json({ ok: true, id, codigo: d.codigo });
 }));
@@ -343,6 +356,16 @@ router.put('/:id', gestionar, ah(async (req, res) => {
     if (plan.moneda !== previo.moneda) throw new HttpError(422, 'El plan nuevo usa otra moneda: cancela esta suscripción y registra una nueva.');
     d.plan_id = plan.id;
     cambios.push(`plan ${previo.plan_nombre} → ${plan.nombre}`);
+  }
+  if (previo.estado === 'prueba') {
+    // En prueba la fecha de inicio es la de la prueba
+    d.prueba_inicio = d.fecha_inicio;
+    const hasta = fechaOk(req.body.prueba_hasta);
+    if (hasta && hasta !== previo.prueba_hasta) {
+      if (hasta < d.fecha_inicio) throw new HttpError(422, 'La prueba no puede terminar antes de empezar.');
+      Object.assign(d, { prueba_hasta: hasta, prueba_avisada: 0 });
+      cambios.push(`prueba hasta ${previo.prueba_hasta || '—'} → ${hasta}`);
+    }
   }
   if (d.ciclo !== previo.ciclo) cambios.push(`ciclo ${CICLOS[previo.ciclo].toLowerCase()} → ${CICLOS[d.ciclo].toLowerCase()}`);
   if (d.fecha_inicio !== previo.fecha_inicio) cambios.push(`fecha de inicio ${previo.fecha_inicio} → ${d.fecha_inicio}`);
@@ -358,14 +381,28 @@ router.post('/:id/estado', gestionar, ah(async (req, res) => {
   const s = await cargar(req, parseInt(req.params.id, 10));
   const accion = String(req.body.accion || '');
   const motivo = texto(req.body.motivo, 300);
-  if (accion === 'suspender') {
+  if (accion === 'activar') {
+    // Fin de la prueba: empieza el cobro desde la fecha indicada
+    if (s.estado !== 'prueba') throw new HttpError(422, 'Solo se activa una suscripción en prueba.');
+    const fecha = fechaOk(req.body.fecha) || fechaLima();
+    await db.query("UPDATE suscripciones SET estado = 'activa', fecha_inicio = ?, activada_at = ? WHERE id = ?", [fecha, fecha, s.id]);
+    await S.registrarHistorial(s, `Prueba terminada: pasa a activa, cobro desde ${fecha}`, req.user);
+  } else if (accion === 'suspender') {
     if (s.estado !== 'activa') throw new HttpError(422, 'Solo se puede suspender una suscripción activa.');
     await db.query("UPDATE suscripciones SET estado = 'suspendida' WHERE id = ?", [s.id]);
     await S.registrarHistorial(s, `Suspendida${motivo ? ` — ${motivo}` : ''}`, req.user);
   } else if (accion === 'reactivar') {
     if (s.estado === 'activa') throw new HttpError(422, 'La suscripción ya está activa.');
-    await db.query("UPDATE suscripciones SET estado = 'activa', cancelada_at = NULL, motivo_cancelacion = NULL WHERE id = ?", [s.id]);
-    await S.registrarHistorial(s, 'Reactivada', req.user);
+    if (s.estado === 'prueba') throw new HttpError(422, 'Está en prueba: usa "Activar" para empezar a cobrar.');
+    if (s.prueba_hasta && !s.activada_at) {
+      // Se canceló durante la prueba: al reactivarla empieza a cobrarse
+      const fecha = fechaOk(req.body.fecha) || fechaLima();
+      await db.query("UPDATE suscripciones SET estado = 'activa', cancelada_at = NULL, motivo_cancelacion = NULL, fecha_inicio = ?, activada_at = ? WHERE id = ?", [fecha, fecha, s.id]);
+      await S.registrarHistorial(s, `Reactivada: cobro desde ${fecha}`, req.user);
+    } else {
+      await db.query("UPDATE suscripciones SET estado = 'activa', cancelada_at = NULL, motivo_cancelacion = NULL WHERE id = ?", [s.id]);
+      await S.registrarHistorial(s, 'Reactivada', req.user);
+    }
   } else if (accion === 'cancelar') {
     if (s.estado === 'cancelada') throw new HttpError(422, 'La suscripción ya está cancelada.');
     const fecha = fechaOk(req.body.fecha) || fechaLima();

@@ -68,7 +68,12 @@ export async function formProyecto(p = null, { negocio = null, cuotas = [], onGu
 
       <div class="span-2 divider" style="margin:4px 0"></div>
       <label class="field"><span>Horas estimadas</span><input class="input" type="number" name="horas_estimadas" min="0" step="0.5" value="${v.horas_estimadas ?? ''}" placeholder="Ej. 120"><span class="hint">Para comparar con las horas reales.</span></label>
-      ${montos ? html`<label class="field"><span>Costo por hora</span><input class="input" type="number" name="costo_hora" min="0" step="0.01" value="${v.costo_hora ?? ''}" placeholder="Vacío = el de Configuración"><span class="hint">Para calcular la rentabilidad.</span></label>` : html`<div></div>`}
+      ${montos ? html`<label class="field"><span>Costo por hora</span><input class="input" type="number" name="costo_hora" min="0" step="0.01" value="${v.costo_hora ?? ''}" placeholder="Vacío = el de Configuración"><span class="hint">Para calcular la rentabilidad.</span></label>
+        <div class="field"><span>Para el negocio (caja)</span><div class="row">
+          <select class="select" name="monto_empresa_tipo" style="width:auto">${opciones([['fijo', 'Monto fijo'], ['porcentaje', '% del precio']], v.monto_empresa_tipo || 'fijo')}</select>
+          <input class="input grow" type="number" name="monto_empresa" min="0" step="0.01" value="${v.monto_empresa ?? ''}" placeholder="Vacío = no suma"></div>
+          <span class="hint" data-empresa-hint>La parte del precio que entra a la caja. Se cuenta completa desde la fecha indicada.</span></div>
+        <label class="field"><span>Cuenta en caja desde</span><input class="input" type="date" name="monto_empresa_fecha" value="${v.monto_empresa_fecha || ''}"><span class="hint">Vacío = hoy.</span></label>` : html`<div></div>`}
       <label class="field span-2"><span>Alcance</span><textarea class="input" name="alcance" rows="4" placeholder="Qué incluye: módulos, pantallas, integraciones… y qué NO incluye.">${v.alcance || ''}</textarea></label>
       <label class="field"><span>Repositorio</span><input class="input" name="url_repo" value="${v.url_repo || ''}" placeholder="https://github.com/…"></label>
       <label class="field"><span>Demo / staging</span><input class="input" name="url_demo" value="${v.url_demo || ''}" placeholder="https://"></label>
@@ -78,6 +83,17 @@ export async function formProyecto(p = null, { negocio = null, cuotas = [], onGu
     onMount: (m, form) => {
       enlazarContacto(form);
       if (negocio) form.negocio_id.value = negocio.id;
+      // Parte para el negocio: muestra a cuánto equivale si es porcentaje
+      const hintEmpresa = () => {
+        const h = $('[data-empresa-hint]', form);
+        if (!h) return;
+        const pct = form.monto_empresa_tipo.value === 'porcentaje', val = Number(form.monto_empresa.value) || 0;
+        h.textContent = pct && val ? `Equivale a ${(Number(form.monto.value || 0) * val / 100).toLocaleString('es-PE', { style: 'currency', currency: form.moneda?.value || 'PEN' })} que entran a la caja desde la fecha indicada.`
+          : 'La parte del precio que entra a la caja. Se cuenta completa desde la fecha indicada.';
+      };
+      form.addEventListener('input', hintEmpresa);
+      form.addEventListener('change', hintEmpresa);
+      hintEmpresa();
       if (p) form.negocio_id.value = p.negocio_id;
       let filas = (cuotas || []).map(c => ({ concepto: c.concepto, monto: Number(c.monto), vence_at: c.vence_at || '' }));
 
@@ -158,7 +174,7 @@ export async function formProyecto(p = null, { negocio = null, cuotas = [], onGu
         horas_estimadas: d.horas_estimadas,
       };
       if (montos) {
-        Object.assign(body, { moneda: d.moneda, monto: d.monto, incluye_igv: d.incluye_igv ? 1 : 0, costo_hora: d.costo_hora });
+        Object.assign(body, { moneda: d.moneda, monto: d.monto, incluye_igv: d.incluye_igv ? 1 : 0, costo_hora: d.costo_hora, monto_empresa: d.monto_empresa, monto_empresa_tipo: d.monto_empresa_tipo, monto_empresa_fecha: d.monto_empresa_fecha });
         body.cuotas = m.filas().filter(c => Number(c.monto) > 0);
       }
       if (!p && d.aprobado) body.estado = 'aprobado';

@@ -151,7 +151,7 @@ export async function abrirContacto(id, { onCambio, tab = 'resumen' } = {}) {
     const { rows } = await api.get('/api/suscripciones', { negocio_id: id });
     const montos = can('suscripciones.cobros');
     const CIC = { mensual: 'Mensual', trimestral: 'Trimestral', anual: 'Anual' };
-    const EST = { activa: ['success', 'Activa'], suspendida: ['warning', 'Suspendida'], cancelada: ['', 'Cancelada'] };
+    const EST = { prueba: ['info', 'En prueba'], activa: ['success', 'Activa'], suspendida: ['warning', 'Suspendida'], cancelada: ['', 'Cancelada'] };
     render(cont, html`
       ${can('suscripciones.gestionar') ? html`<div class="row mb"><button class="btn btn-primary btn-sm right" data-act="nueva-suscripcion">${icon('plus', 'sm')} Nueva suscripción</button></div>` : ''}
       ${rows.length ? html`<div class="card">${rows.map(s => html`<a href="#" class="list-item" data-act="ver-suscripcion" data-id="${s.id}">

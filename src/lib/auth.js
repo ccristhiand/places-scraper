@@ -54,6 +54,10 @@ const PERMISOS = {
     'suscripciones.gestionar': 'Crear y editar suscripciones, planes e integraciones',
     'suscripciones.cobros':    'Ver montos y registrar pagos de suscripciones',
   },
+  'Finanzas': {
+    'finanzas.ver':       'Ver gastos, caja y lo que se debe a cada socio',
+    'finanzas.gestionar': 'Registrar gastos, devoluciones a socios y categorías',
+  },
   'Leads': {
     'leads.ver':       'Ver leads del formulario web',
     'leads.gestionar': 'Gestionar y convertir leads',

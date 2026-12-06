@@ -28,6 +28,10 @@ function iniciar() {
   const alertasProyectos = () => require('./lib/proyectos').alertas().catch(e => console.error('Alertas de proyectos:', e.message));
   cron.schedule('5 * * * *', alertasProyectos);
   setTimeout(alertasProyectos, 30000);
+  // Suscripciones: pruebas por vencer (cada hora)
+  const alertasPrueba = () => require('./lib/suscripciones').alertasPrueba().catch(e => console.error('Alertas de pruebas:', e.message));
+  cron.schedule('10 * * * *', alertasPrueba);
+  setTimeout(alertasPrueba, 35000);
   console.log('⏰ Scheduler activo (campañas, recordatorios, tareas, webhook y proyectos)');
 }
 

@@ -36,7 +36,8 @@ const FECHAS = `DATE_FORMAT(p.fecha_inicio, '%Y-%m-%d') AS fecha_inicio,
   DATE_FORMAT(p.fecha_fin_soporte, '%Y-%m-%d') AS fecha_fin_soporte`;
 
 const SELECT = `SELECT p.id, p.codigo, p.nombre, p.tipo, p.estado, p.alcance, p.moneda, p.monto, p.monto_base, p.incluye_igv,
-    p.duracion_dias, p.dias_soporte, p.horas_estimadas, p.costo_hora,
+    p.duracion_dias, p.dias_soporte, p.horas_estimadas, p.costo_hora, p.monto_empresa, p.monto_empresa_tipo,
+    DATE_FORMAT(p.monto_empresa_fecha, '%Y-%m-%d') AS monto_empresa_fecha,
     p.url_repo, p.url_demo, p.url_produccion, p.notas, p.created_at, ${FECHAS},
     (SELECT COUNT(*) FROM proyecto_tickets t WHERE t.proyecto_id = p.id AND t.estado IN ('abierto','en_proceso')) AS tickets_abiertos,
     p.negocio_id, n.nombre AS cliente, n.contacto_nombre, n.whatsapp, n.asignado_a,
@@ -63,7 +64,7 @@ function enriquecer(p, cuotas, req) {
   p.cuotas_vencidas = plan.filter(c => c.estado === 'vencida').length;
   p.tickets_abiertos = Number(p.tickets_abiertos || 0);
   if (!req.user.can('proyectos.montos')) {
-    for (const k of ['monto', 'monto_base', 'pagado', 'saldo', 'proxima_cuota', 'cuotas_vencidas', 'incluye_igv', 'costo_hora']) delete p[k];
+    for (const k of ['monto', 'monto_base', 'pagado', 'saldo', 'proxima_cuota', 'cuotas_vencidas', 'incluye_igv', 'costo_hora', 'monto_empresa', 'monto_empresa_fecha', 'monto_empresa_tipo']) delete p[k];
   }
   return p;
 }
@@ -177,6 +178,11 @@ function leer(b, req, previo = {}) {
     d.monto = val('monto', x => Math.max(0, r2(parseFloat(x) || 0)));
     d.incluye_igv = val('incluye_igv', x => (x === true || x === '1' || x === 1 ? 1 : 0));
     d.costo_hora = val('costo_hora', x => (x === '' || x === null ? null : Math.max(0, r2(parseFloat(x) || 0))));
+    d.monto_empresa = val('monto_empresa', x => (x === '' || x === null ? null : Math.max(0, r2(parseFloat(x) || 0))));
+    d.monto_empresa_fecha = d.monto_empresa === null ? null : val('monto_empresa_fecha', x => fecha(x) || previo.monto_empresa_fecha || fechaLima());
+    if (d.monto_empresa !== null && d.monto_empresa !== undefined && !d.monto_empresa_fecha) d.monto_empresa_fecha = fechaLima();
+    d.monto_empresa_tipo = val('monto_empresa_tipo', x => (x === 'porcentaje' ? 'porcentaje' : 'fijo'));
+    if (d.monto_empresa_tipo === 'porcentaje' && d.monto_empresa > 100) throw new HttpError(422, 'El porcentaje para el negocio no puede pasar de 100.');
   }
   if (!d.nombre) throw new HttpError(422, 'Ponle un nombre al proyecto.');
   Object.keys(d).forEach(k => d[k] === undefined && delete d[k]);

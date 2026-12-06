@@ -19,6 +19,7 @@ const RUTAS = [
   { id: 'campanas',   titulo: 'Campañas',     icono: 'megaphone',   perm: 'campanas.ver' },
   { id: 'envios',     titulo: 'Envíos',       icono: 'send',        perm: 'envios.ver' },
   { grupo: 'Análisis' },
+  { id: 'finanzas',   titulo: 'Finanzas',     icono: 'wallet',      perm: 'finanzas.ver' },
   { id: 'reportes',   titulo: 'Reportes',     icono: 'chart',       perm: 'reportes.ver' },
   { grupo: 'Administración' },
   { id: 'usuarios',   titulo: 'Usuarios y roles', icono: 'shield',  perm: ['usuarios.gestionar', 'roles.gestionar'] },

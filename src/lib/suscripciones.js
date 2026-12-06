@@ -1,5 +1,5 @@
-// Suscripciones SaaS: registro manual para trazabilidad. No hay nada automático
-// (ni cobros generados, ni cambios de estado, ni avisos).
+// Suscripciones SaaS: registro manual para trazabilidad. Nada cambia solo (ni cobros
+// generados, ni cambios de estado); el único aviso automático es el de pruebas por vencer.
 //
 // Los PERIODOS se calculan al consultar: desde la fecha de inicio, un periodo por ciclo
 // (mensual / trimestral / anual) hasta el periodo actual. Cada periodo muestra si tiene pagos
@@ -58,6 +58,10 @@ function calcular(s, plan, ints = []) {
  * pagos: [{ periodo_inicio, monto }] → cada periodo indica cuánto se pagó.
  */
 function periodos(s, pagos = [], monto = 0, { extra = 1, max = 120 } = {}) {
+  // En prueba (o cancelada sin haber salido de la prueba) no se espera ningún pago
+  if (s.estado === 'prueba' || (s.prueba_hasta && !s.activada_at)) {
+    return { periodos: [], sueltos: pagos.map(p => ({ inicio: p.periodo_inicio, pagado: r2(p.monto) })) };
+  }
   const m = MESES[s.ciclo] || 1;
   const hoy = fechaLima();
   const tope = s.estado === 'cancelada' && s.cancelada_at ? s.cancelada_at : hoy;
@@ -87,4 +91,23 @@ async function registrarHistorial(s, contenido, usuario = null) {
     [s.negocio_id, s.id, 'suscripcion', `${s.codigo} · ${contenido}`, usuario?.nombre || 'Sistema', usuario?.id || null]);
 }
 
-module.exports = { MESES, CICLOS, r2, fechaLima, sumarMeses, sumarDias, precioPlan, calcular, periodos, registrarHistorial };
+// Aviso (campana) al responsable cuando una prueba vence en 3 días o menos; una sola vez por prueba
+async function alertasPrueba() {
+  const { notificar } = require('./notificar');
+  const [rows] = await db.query(`SELECT s.id, s.codigo, s.responsable_id, s.creado_por, n.nombre AS cliente,
+      DATE_FORMAT(s.prueba_hasta, '%Y-%m-%d') AS prueba_hasta
+    FROM suscripciones s JOIN negocios n ON n.id = s.negocio_id
+    WHERE s.estado = 'prueba' AND s.prueba_avisada = 0 AND s.prueba_hasta IS NOT NULL AND s.prueba_hasta <= ?`, [fechaLima(3)]);
+  for (const s of rows) {
+    await db.query('UPDATE suscripciones SET prueba_avisada = 1 WHERE id = ?', [s.id]);
+    const vencida = s.prueba_hasta < fechaLima();
+    await notificar([s.responsable_id || s.creado_por], {
+      tipo: 'alerta',
+      titulo: `${vencida ? 'Prueba vencida' : 'Prueba por vencer'}: ${s.cliente}`,
+      cuerpo: `${s.codigo} · la prueba ${vencida ? 'terminó' : 'termina'} el ${s.prueba_hasta}. Actívala para empezar a cobrar o cancélala.`,
+      enlace: `#/suscripciones/${s.id}`,
+    });
+  }
+}
+
+module.exports = { alertasPrueba, MESES, CICLOS, r2, fechaLima, sumarMeses, sumarDias, precioPlan, calcular, periodos, registrarHistorial };

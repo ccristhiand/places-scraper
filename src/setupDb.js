@@ -406,6 +406,10 @@ async function migrar({ log = console.log } = {}) {
   await addCol('proyectos', 'monto_base',      'DECIMAL(12,2) NULL');
   await addCol('proyectos', 'horas_estimadas', 'DECIMAL(8,2) NULL');
   await addCol('proyectos', 'costo_hora',      'DECIMAL(10,2) NULL');
+  // Parte del precio que entra a la caja del negocio (Finanzas); cuenta completa desde su fecha
+  await addCol('proyectos', 'monto_empresa',       'DECIMAL(12,2) NULL');
+  await addCol('proyectos', 'monto_empresa_fecha', 'DATE NULL');
+  await addCol('proyectos', 'monto_empresa_tipo',  "VARCHAR(12) DEFAULT 'fijo'"); // fijo (monto) · porcentaje (del precio)
   await conn.query('UPDATE proyectos SET monto_base = monto WHERE monto_base IS NULL');
 
   // Hitos / entregables (avance)
@@ -577,6 +581,75 @@ async function migrar({ log = console.log } = {}) {
     INDEX idx_sus_pago (suscripcion_id, periodo_fin)
   ) ${T}`);
   await addCol('crm_historial', 'suscripcion_id', 'INT NULL');
+  // Periodo de prueba: mientras estado = 'prueba' no se esperan pagos. Al activarla,
+  // fecha_inicio pasa a ser el inicio del cobro; las fechas de la prueba quedan registradas.
+  await addCol('suscripciones', 'prueba_inicio',  'DATE NULL');
+  await addCol('suscripciones', 'prueba_hasta',   'DATE NULL');
+  await addCol('suscripciones', 'prueba_avisada', 'TINYINT(1) DEFAULT 0');
+  await addCol('suscripciones', 'activada_at',    'DATE NULL'); // fin de la prueba (inicio del cobro)
+
+  // ── Finanzas: gastos, socios y devoluciones ────────────────────────────
+  // Un gasto lo paga un socio (el negocio le queda debiendo) o la caja (ingresos cobrados).
+  // Pendiente por socio = gastos que pagó − devoluciones recibidas.
+  await conn.query(`CREATE TABLE IF NOT EXISTS socios (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    nombre     VARCHAR(120) NOT NULL,
+    usuario_id INT NULL,
+    activo     TINYINT(1) DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  ) ${T}`);
+  await conn.query(`CREATE TABLE IF NOT EXISTS gasto_categorias (
+    id     INT AUTO_INCREMENT PRIMARY KEY,
+    nombre VARCHAR(80) NOT NULL,
+    color  VARCHAR(9) DEFAULT '#64748b',
+    orden  INT DEFAULT 0,
+    activo TINYINT(1) DEFAULT 1
+  ) ${T}`);
+  await conn.query(`CREATE TABLE IF NOT EXISTS gastos (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    fecha           DATE NOT NULL,
+    categoria_id    INT NOT NULL,
+    descripcion     VARCHAR(200) NOT NULL,
+    proveedor       VARCHAR(120) NULL,
+    moneda          VARCHAR(3) DEFAULT 'PEN',
+    monto           DECIMAL(12,2) NOT NULL,
+    tipo_cambio     DECIMAL(8,4) DEFAULT 1,
+    monto_pen       DECIMAL(12,2) NOT NULL,
+    pagado_por      VARCHAR(10) NOT NULL DEFAULT 'socio',
+    socio_id        INT NULL,
+    metodo          VARCHAR(30) DEFAULT 'tarjeta',
+    comprobante_url VARCHAR(500) NULL,
+    notas           VARCHAR(500) NULL,
+    registrado_por  INT NULL,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (categoria_id) REFERENCES gasto_categorias(id),
+    FOREIGN KEY (socio_id) REFERENCES socios(id),
+    INDEX idx_gasto_fecha (fecha),
+    INDEX idx_gasto_socio (socio_id)
+  ) ${T}`);
+  await conn.query(`CREATE TABLE IF NOT EXISTS socio_devoluciones (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    socio_id        INT NOT NULL,
+    fecha           DATE NOT NULL,
+    monto           DECIMAL(12,2) NOT NULL,
+    metodo          VARCHAR(30) DEFAULT 'transferencia',
+    referencia      VARCHAR(150) NULL,
+    comprobante_url VARCHAR(500) NULL,
+    notas           VARCHAR(300) NULL,
+    registrado_por  INT NULL,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (socio_id) REFERENCES socios(id),
+    INDEX idx_dev_socio (socio_id, fecha)
+  ) ${T}`);
+  const [[{ n: nCat }]] = await conn.query('SELECT COUNT(*) AS n FROM gasto_categorias');
+  if (!nCat) {
+    const cats = [['Servidores y hosting', '#3b82f6'], ['Dominios', '#06b6d4'], ['Software y herramientas', '#8b5cf6'],
+      ['Marketing y publicidad', '#f59e0b'], ['Legal y trámites', '#64748b'], ['Comisiones bancarias', '#ef4444'], ['Otros', '#94a3b8']];
+    for (const [i, [nombre, color]] of cats.entries())
+      await conn.query('INSERT INTO gasto_categorias (nombre, color, orden) VALUES (?,?,?)', [nombre, color, i]);
+    log('  + categorías de gasto iniciales');
+  }
 
   await conn.query(`CREATE TABLE IF NOT EXISTS notificaciones (
     id         BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -628,7 +701,8 @@ async function migrar({ log = console.log } = {}) {
 
   // ── Datos iniciales ─────────────────────────────────────────────────────
   const { TODOS } = require('./lib/auth');
-  const sinAdmin = TODOS.filter(p => !['config.editar', 'usuarios.gestionar', 'roles.gestionar'].includes(p));
+  // Finanzas (gastos de los socios) solo para el Administrador salvo que se asigne a mano
+  const sinAdmin = TODOS.filter(p => !['config.editar', 'usuarios.gestionar', 'roles.gestionar'].includes(p) && !p.startsWith('finanzas.'));
   const vendedor = [
     'dashboard.ver', 'contactos.ver', 'contactos.crear', 'contactos.editar', 'pipeline.ver', 'pipeline.mover',
     'chat.ver', 'chat.enviar', 'campanas.ver', 'envios.ver', 'agenda.ver', 'agenda.gestionar',
@@ -636,7 +710,7 @@ async function migrar({ log = console.log } = {}) {
     'proyectos.ver', 'proyectos.gestionar', 'proyectos.montos',
     'suscripciones.ver', 'suscripciones.gestionar', 'suscripciones.cobros',
   ];
-  const lectura = TODOS.filter(p => p.endsWith('.ver') && !['config.ver', 'auditoria.ver'].includes(p)).concat('contactos.ver_todos');
+  const lectura = TODOS.filter(p => p.endsWith('.ver') && !['config.ver', 'auditoria.ver', 'finanzas.ver'].includes(p)).concat('contactos.ver_todos');
   const roles = [
     ['Administrador', 'Acceso total al sistema', ['*'], 1],
     ['Supervisor', 'Gestiona el equipo comercial, campañas y reportes', sinAdmin, 0],

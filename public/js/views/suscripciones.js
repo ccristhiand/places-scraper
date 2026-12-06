@@ -5,7 +5,7 @@ import { html, raw, icon, api, render as dibujar, acciones, can, vacio, toast, t
   modal, formModal, confirmar, menu, fmt, session, conCarga } from '../core.js';
 import { campoContacto, enlazarContacto } from '../ui.js';
 
-const ESTADOS = { activa: ['success', 'Activa'], suspendida: ['warning', 'Suspendida'], cancelada: ['', 'Cancelada'] };
+const ESTADOS = { prueba: ['info', 'En prueba'], activa: ['success', 'Activa'], suspendida: ['warning', 'Suspendida'], cancelada: ['', 'Cancelada'] };
 const CICLOS = { mensual: 'Mensual', trimestral: 'Trimestral', anual: 'Anual' };
 const MESES = { mensual: 1, trimestral: 3, anual: 12 };
 const METODOS = { transferencia: 'Transferencia', yape: 'Yape', plin: 'Plin', efectivo: 'Efectivo', tarjeta: 'Tarjeta', otro: 'Otro' };
@@ -15,6 +15,7 @@ const dinero = (v, moneda = 'PEN') => Number(v || 0).toLocaleString('es-PE', { s
 const fechaCorta = s => (s ? new Date(`${s}T12:00:00`).toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const mesAnio = s => new Date(`${s}T12:00:00`).toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
 const hoyISO = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+const masDias = (iso, n) => { const x = new Date(`${iso}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const r2 = n => Math.round(Number(n || 0) * 100) / 100;
 const estadoBadge = e => { const [t, n] = ESTADOS[e] || ['', e]; return html`<span class="badge ${t}">${n}</span>`; };
 const porMoneda = obj => Object.entries(obj || {}).map(([m, v]) => dinero(v, m)).join(' + ') || dinero(0);
@@ -119,10 +120,11 @@ async function cargarLista(el) {
     const kpi = (label, valor, sub, estado, tono = '') => html`<a href="#" class="card kpi" ${estado ? raw(`data-act="kpi" data-estado="${estado}"`) : ''} style="color:inherit;text-decoration:none">
       <div><div class="kpi-label">${label}</div><div class="kpi-value" style="${tono}">${valor}</div>${sub ? html`<div class="kpi-sub">${sub}</div>` : ''}</div></a>`;
     dibujar($('[data-kpis]', el), html`
-      ${kpi('Activas', k.activas, 'Suscripciones vigentes', 'activa')}
-      ${montos ? kpi('Ingreso mensual', porMoneda(k.mrr), 'Equivalente mensual de las activas') : ''}
-      ${montos ? kpi('Cobrado este mes', porMoneda(k.cobrado_mes), 'Pagos registrados') : ''}
-      ${kpi('Con periodos sin pago', k.con_periodos_sin_pago, 'Solo informativo', null, k.con_periodos_sin_pago ? 'color:var(--warning)' : '')}`);
+      ${kpi('Activas', k.activas, k.con_periodos_sin_pago ? `${k.con_periodos_sin_pago} con periodos sin pago` : 'Suscripciones que pagan', 'activa')}
+      ${kpi('En prueba', k.en_prueba, k.pruebas_por_vencer ? `${k.pruebas_por_vencer} vence(n) en 3 días o menos`
+        : montos && Object.keys(k.mrr_prueba || {}).length ? `Si pagan: +${porMoneda(k.mrr_prueba)}/mes` : 'Sin ingreso mientras dure la prueba', 'prueba', k.pruebas_por_vencer ? 'color:var(--warning)' : '')}
+      ${montos ? kpi('Ingreso mensual', porMoneda(k.mrr), 'Solo suscripciones activas') : ''}
+      ${montos ? kpi('Cobrado este mes', porMoneda(k.cobrado_mes), 'Pagos registrados') : ''}`);
     pintarLista(el);
   } catch (e) { toastError(e); }
 }
@@ -144,7 +146,8 @@ function pintarLista(el) {
       <td><div class="strong">${s.cliente}</div><div class="xs muted mono">${s.codigo}</div></td>
       <td><div class="small">${s.producto_nombre} · <b>${s.plan_nombre}</b></div><div class="xs muted">${CICLOS[s.ciclo]}${ints.length ? ` · ${ints.map(i => i.nombre).join(', ')}` : ''}</div></td>
       <td>${estadoBadge(s.estado)}</td>
-      <td class="small nowrap">${s.pagado_hasta ? fechaCorta(s.pagado_hasta) : html`<span class="muted">Sin pagos</span>`}
+      <td class="small nowrap">${s.estado === 'prueba' ? html`<span class="muted">Prueba hasta ${fechaCorta(s.prueba_hasta)}</span>${s.prueba_hasta < hoyISO() ? html`<div class="xs" style="color:var(--warning)">Prueba vencida</div>` : ''}`
+        : s.pagado_hasta ? fechaCorta(s.pagado_hasta) : html`<span class="muted">Sin pagos</span>`}
         ${s.estado === 'activa' && s.periodos_sin_pago ? html`<div class="xs" style="color:var(--warning)">${s.periodos_sin_pago} periodo(s) sin pago</div>` : ''}</td>
       ${montos ? html`<td class="small num nowrap">${dinero(s.monto_ciclo, s.moneda)}<div class="xs muted">${s.ciclo !== 'mensual' ? `${dinero(s.mensual, s.moneda)}/mes` : 'al mes'}</div></td>
         <td class="small num nowrap">${dinero(s.total_pagado, s.moneda)}</td>` : ''}
@@ -289,9 +292,10 @@ export async function formSuscripcion(s = null, { negocio = null, onGuardado } =
       <label class="field"><span>Producto</span><select class="select" name="producto">${opciones(cat.productos.filter(p => Number(p.activo) || p.id === productoIni).map(p => [p.id, p.nombre]), productoIni)}</select></label>
       <label class="field"><span>Plan *</span><select class="select" name="plan_id" required></select></label>
       <label class="field"><span>Ciclo de pago</span><select class="select" name="ciclo">${opciones(Object.entries(CICLOS), v.ciclo)}</select></label>
-      <label class="field"><span>Fecha de inicio</span><input class="input" type="date" name="fecha_inicio" value="${v.fecha_inicio}"><span class="hint">Los periodos se cuentan desde esta fecha.</span></label>
+      <label class="field"><span>${s?.estado === 'prueba' ? 'Inicio de la prueba' : 'Fecha de inicio'}</span><input class="input" type="date" name="fecha_inicio" value="${v.fecha_inicio}"><span class="hint" data-hint-inicio>${s?.estado === 'prueba' ? 'El cobro empieza cuando la actives.' : 'Los periodos se cuentan desde esta fecha.'}</span></label>
       <label class="field"><span>Responsable</span><select class="select" name="responsable_id">${opciones(us, v.responsable_id || session.user.id)}</select></label>
-      <div></div>
+      ${!s ? html`<label class="check"><input type="checkbox" name="prueba"> Empieza con periodo de prueba</label>` : html`<div></div>`}
+      ${!s || s.estado === 'prueba' ? html`<label class="field ${s ? '' : 'hidden'}" data-prueba><span>Prueba hasta</span><input class="input" type="date" name="prueba_hasta" value="${s?.prueba_hasta || masDias(v.fecha_inicio, 14)}"><span class="hint">Sin cobro hasta esta fecha.</span></label>` : html`<div></div>`}
       <div class="span-2"><div class="divider" style="margin:4px 0 10px"></div><span class="label">Integraciones adicionales</span><div data-ints class="stack sm" style="margin-top:6px"></div></div>
       ${montos ? html`<div class="span-2 divider" style="margin:4px 0"></div>
         <label class="field"><span>Precio especial del plan (por ciclo)</span><input class="input" type="number" name="precio_especial" min="0" step="0.01" value="${v.precio_especial ?? ''}" placeholder="Vacío = precio del plan"></label>
@@ -336,6 +340,10 @@ export async function formSuscripcion(s = null, { negocio = null, onGuardado } =
       };
       form.addEventListener('change', e => {
         const t = e.target;
+        if (t.name === 'prueba') {
+          $('[data-prueba]', form).classList.toggle('hidden', !t.checked);
+          $('[data-hint-inicio]', form).textContent = t.checked ? 'Inicio de la prueba. El cobro empieza cuando la actives.' : 'Los periodos se cuentan desde esta fecha.';
+        }
         if (t.name === 'producto') { elegidas.clear(); pintarPlanes(); pintarInts(); }
         if (t.dataset.int) {
           const id = Number(t.dataset.int), precio = $(`[data-int-precio="${id}"]`, form);
@@ -358,6 +366,8 @@ export async function formSuscripcion(s = null, { negocio = null, onGuardado } =
       if (!d.negocio_id) throw new Error('Elige el cliente de la lista.');
       const body = { negocio_id: d.negocio_id, plan_id: d.plan_id, ciclo: d.ciclo, fecha_inicio: d.fecha_inicio, responsable_id: d.responsable_id, notas: d.notas };
       if (montos) Object.assign(body, { precio_especial: d.precio_especial, descuento_pct: d.descuento_pct, incluye_igv: d.incluye_igv ? 1 : 0 });
+      if (!s && d.prueba) Object.assign(body, { prueba: 1, prueba_hasta: d.prueba_hasta });
+      if (s?.estado === 'prueba') body.prueba_hasta = d.prueba_hasta;
       if (!s) body.integraciones = [...m.elegidas.entries()].map(([id, x]) => ({ integracion_id: id, precio_mensual: x.precio }));
       const r = s ? await api.put(`/api/suscripciones/${s.id}`, body) : await api.post('/api/suscripciones', body);
       toast(s ? 'Suscripción actualizada' : `Suscripción ${r.codigo} registrada`);
@@ -425,12 +435,13 @@ export async function abrirSuscripcion(id, { onCambio } = {}) {
         <div class="row xs muted"><span class="mono">${s.codigo}</span> · ${s.producto_nombre}</div>
         <h2 style="margin-top:2px">${s.cliente}</h2>
         <div class="row wrap small" style="margin-top:4px">${estadoBadge(s.estado)}<span>Plan <b>${s.plan_nombre}</b> · ${CICLOS[s.ciclo]}</span>
-          <span class="muted">· ${s.pagado_hasta ? `pagado hasta ${fechaCorta(s.pagado_hasta)}` : 'sin pagos'}</span></div></div>
+          <span class="muted">· ${s.estado === 'prueba' ? `prueba hasta ${fechaCorta(s.prueba_hasta)}` : s.pagado_hasta ? `pagado hasta ${fechaCorta(s.pagado_hasta)}` : 'sin pagos'}</span></div></div>
         <button class="icon-btn" data-act="cerrar" aria-label="Cerrar">${icon('x')}</button></div>
       ${gestion ? html`<div class="row wrap" style="margin:12px 0 4px">
         ${s.estado !== 'cancelada' ? html`<button class="btn btn-sm" data-act="editar">${icon('edit', 'sm')} Editar</button>` : ''}
         ${s.estado !== 'cancelada' ? html`<button class="btn btn-sm" data-act="int-agregar">${icon('zap', 'sm')} Agregar integración</button>` : ''}
-        ${s.estado !== 'activa' ? html`<button class="btn btn-sm btn-success" data-act="estado" data-a="reactivar">${icon('play', 'sm')} Reactivar</button>` : ''}
+        ${s.estado === 'prueba' ? html`<button class="btn btn-sm btn-success" data-act="estado" data-a="activar">${icon('play', 'sm')} Activar (empezar a cobrar)</button>` : ''}
+        ${!['activa', 'prueba'].includes(s.estado) ? html`<button class="btn btn-sm btn-success" data-act="estado" data-a="reactivar">${icon('play', 'sm')} Reactivar</button>` : ''}
         <button class="btn btn-sm btn-ghost btn-icon right" data-act="mas" aria-label="Más">${icon('more')}</button></div>` : ''}
       <div class="tabs" style="margin:8px 0 0;border:0">
         ${[...(montos ? [['pagos', 'Periodos y pagos']] : []), ['resumen', 'Resumen'], ['historial', 'Historial']]
@@ -442,6 +453,10 @@ export async function abrirSuscripcion(id, { onCambio } = {}) {
   function pagos() {
     const s = d.suscripcion;
     const lista = verTodos ? s.periodos : s.periodos.slice(0, 12);
+    if (s.estado === 'prueba') return html`<div class="alert info small">${icon('info', 'sm')}<div class="grow">
+      En periodo de prueba del <b>${fechaCorta(s.prueba_inicio || s.fecha_inicio)}</b> al <b>${fechaCorta(s.prueba_hasta)}</b>: no se esperan pagos.
+      ${montos ? html`Cuando pase a pagar serán <b>${dinero(s.monto_ciclo, s.moneda)}</b> por periodo ${CICLOS[s.ciclo].toLowerCase()}.` : ''}
+      ${gestion ? html`<div class="mt"><button class="btn btn-sm btn-success" data-act="estado" data-a="activar">${icon('play', 'sm')} Activar y empezar a cobrar</button></div>` : ''}</div></div>`;
     return html`
       <div class="row mb"><p class="small muted grow">Periodos ${CICLOS[s.ciclo].toLowerCase()}es desde el ${fechaCorta(s.fecha_inicio)}. Monto de referencia por periodo: <b>${dinero(s.monto_ciclo, s.moneda)}</b>.</p>
         ${gestion ? html`<button class="btn btn-sm" data-act="pago-libre">${icon('plus', 'sm')} Otro pago</button>` : ''}</div>
@@ -474,7 +489,8 @@ export async function abrirSuscripcion(id, { onCambio } = {}) {
         ${s.ciclo !== 'mensual' ? html`<div class="xs muted">${dinero(s.mensual, s.moneda)} al mes</div>` : ''}
       </div></div>` : ''}
       <div class="card"><div class="card-head"><h3>${icon('calendar', 'sm')} Datos</h3></div><div class="card-body" style="padding-top:6px">
-        ${fila('Inicio', fechaCorta(s.fecha_inicio))}
+        ${s.prueba_hasta ? fila('Periodo de prueba', `${fechaCorta(s.prueba_inicio)} – ${fechaCorta(s.prueba_hasta)}`) : ''}
+        ${fila(s.estado === 'prueba' ? 'Inicio de la prueba' : 'Inicio del cobro', fechaCorta(s.fecha_inicio))}
         ${fila('Pagado hasta', s.pagado_hasta ? fechaCorta(s.pagado_hasta) : '—')}
         ${fila('Responsable', s.responsable_nombre || '—')}
         ${s.proyecto_codigo ? fila('Proyecto de implementación', s.proyecto_codigo) : ''}
@@ -501,12 +517,17 @@ export async function abrirSuscripcion(id, { onCambio } = {}) {
       suspender: ['¿Suspender la suscripción?', 'Queda registrada como suspendida.', 'Suspender'],
       cancelar: ['¿Cancelar la suscripción?', 'Los periodos se muestran solo hasta la fecha de cancelación. Podrás reactivarla después.', 'Cancelar suscripción'],
       reactivar: ['¿Reactivar la suscripción?', 'Vuelve a quedar activa.', 'Reactivar'],
+      activar: ['¿Terminar la prueba y activar?', 'Desde la fecha indicada empiezan los periodos de cobro.', 'Activar'],
     }[accion];
+    // Cobro desde: el día siguiente al fin de la prueba (o hoy si aún no termina)
+    const pideFecha = accion === 'activar' || (accion === 'reactivar' && s.prueba_hasta && !s.activada_at);
+    const desde = s.prueba_hasta ? [masDias(s.prueba_hasta, 1), hoyISO()].sort()[0] : hoyISO();
     const r = await formModal({
       title: textos[0], size: 'sm', submit: textos[2],
       fields: html`<p class="small muted span-2">${textos[1]}</p>
         ${accion === 'cancelar' ? html`<label class="field span-2"><span>Fecha de cancelación</span><input class="input" type="date" name="fecha" value="${hoyISO()}"></label>` : ''}
-        ${accion !== 'reactivar' ? html`<label class="field span-2"><span>Motivo</span><input class="input" name="motivo" maxlength="300" placeholder="Opcional"></label>` : ''}`,
+        ${pideFecha ? html`<label class="field span-2"><span>Cobrar desde</span><input class="input" type="date" name="fecha" value="${desde}"></label>` : ''}
+        ${!['reactivar', 'activar'].includes(accion) ? html`<label class="field span-2"><span>Motivo</span><input class="input" name="motivo" maxlength="300" placeholder="Opcional"></label>` : ''}`,
       onSubmit: async x => { await api.post(`/api/suscripciones/${s.id}/estado`, { accion, ...x }); return true; },
     }).done;
     if (r) { toast('Estado actualizado'); refrescar(); }
