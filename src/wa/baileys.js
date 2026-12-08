@@ -99,6 +99,9 @@ async function conectar({ telefono } = {}) {
   // WhatsApp cerraría ambos (connectionReplaced) y las claves de cifrado podrían desincronizarse.
   clearTimeout(temporizador);
   if (sock) { try { sock.end(undefined); } catch (_) { /* ya cerrado */ } sock = null; }
+  // Tras un rechazo (403) las credenciales guardadas ya no sirven: reutilizarlas vuelve a dar 403
+  // sin llegar a mostrar un QR. Conectar de nuevo empieza una vinculación limpia.
+  if (st.estado === 'bloqueado') { borrarSesion(); log('Sesión rechazada descartada: se generará un QR nuevo'); }
   detenido = false;
   fs.mkdirSync(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await B.useMultiFileAuthState(AUTH_DIR);
@@ -147,7 +150,7 @@ async function conectar({ telefono } = {}) {
         Object.assign(st, { estado: 'desconectado', qr: null, codigo: null, ultimoError: 'La sesión se cerró desde el teléfono. Vuelve a vincular el número.' });
         await alertaGrave('WhatsApp desvinculado', st.ultimoError);
       } else if (codigo === R.forbidden) {
-        Object.assign(st, { estado: 'bloqueado', qr: null, ultimoError: 'WhatsApp rechazó la conexión (posible bloqueo del número). Se pausaron las campañas.' });
+        Object.assign(st, { estado: 'bloqueado', qr: null, ultimoError: 'WhatsApp rechazó la sesión guardada (el dispositivo se quitó desde el celular o el número tiene una restricción). Se pausaron las campañas. Pulsa Conectar para vincular de nuevo con un QR nuevo.' });
         detenido = true;
         await alertaGrave('Posible bloqueo de WhatsApp', st.ultimoError);
       } else if (codigo === R.connectionReplaced) {
