@@ -233,14 +233,25 @@ function contenido(m) {
   }
 }
 
+// Con identificadores @lid el número real viene en remoteJidAlt (Baileys 7; antes senderPn).
+// Si no viene, se consulta el mapa LID→número que Baileys guarda del tráfico recibido.
+const userDe = j => String(j || '').split('@')[0].split(':')[0];
+async function numeroDeLid(jid, key = {}) {
+  for (const alt of [key.remoteJidAlt, key.senderPn]) if (alt && String(alt).endsWith('@s.whatsapp.net')) return userDe(alt);
+  try {
+    const pn = await sock?.signalRepository?.lidMapping?.getPNForLID(jid);
+    if (pn) return userDe(pn);
+  } catch (_) { /* sin mapeo todavía */ }
+  return null;
+}
+
 async function procesarEntrante(m) {
   const jid = m.key?.remoteJid || '';
   if (!m.message || !jid || jid.endsWith('@g.us') || jid.endsWith('@newsletter') || B.isJidBroadcast(jid) || jid === 'status@broadcast') return;
   const c = contenido(m);
   if (!c) return;
   const id = jid.split('@')[0].split(':')[0];
-  // Con identificadores @lid el número real viene en senderPn (si WhatsApp lo comparte)
-  const numero = jid.endsWith('@s.whatsapp.net') ? id : (m.key.senderPn ? m.key.senderPn.split('@')[0].split(':')[0] : null);
+  const numero = jid.endsWith('@s.whatsapp.net') ? id : await numeroDeLid(jid, m.key);
 
   if (m.key.fromMe) {
     // Enviado desde el celular (no desde el CRM): se guarda para que la conversación esté completa
@@ -311,6 +322,9 @@ async function simularEscritura(jid, texto) {
 function traducir(e) {
   if (e instanceof HttpError || e instanceof BaileysError) return e;
   const msg = String(e?.message || e);
+  // Detalle para diagnosticar rechazos de WhatsApp (bad-request, not-acceptable…): código, datos y dónde ocurrió
+  const pila = String(e?.stack || '').split('\n').slice(1, 6).map(l => l.trim()).join(' | ');
+  log(`Error al enviar: ${msg} · código ${e?.output?.statusCode ?? e?.data ?? '-'} · datos ${JSON.stringify(e?.data ?? null)?.slice(0, 300)} · ${pila}`);
   if (/rate-overlimit|429/i.test(msg)) return new BaileysError('WhatsApp limitó la velocidad de envío. Se reintentará más tarde.', { temporal: true });
   if (/timed out|Connection Closed|connection closed|Socket/i.test(msg)) return new BaileysError(`Conexión inestable con WhatsApp: ${msg}`, { temporal: true });
   return new BaileysError(msg);
